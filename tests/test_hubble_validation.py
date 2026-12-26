@@ -808,6 +808,61 @@ def test_initialize_only_writes_manifest_and_complete_seed_ledger(tmp_path, monk
     assert not (campaign / "runs").exists()
 
 
+def test_fast_injected_hubble_fit_recovers_truth_and_writes_diagram(
+    tmp_path, monkeypatch
+):
+    runner = _load_runner_module()
+    plot_module = _load_plot_module()
+    from qvc.hubble import hubble_fit
+
+    monkeypatch.setattr(hubble_fit, "num_cores", 1)
+    monkeypatch.setattr(
+        hubble_fit,
+        "plot_dynesty",
+        lambda *args, **kwargs: None,
+    )
+    campaign = tmp_path / "fit-smoke"
+    realization = 7
+
+    assert runner.main([
+        "--campaign", campaign.name,
+        "--output-root", str(tmp_path),
+        "--n-runs", "1",
+        "--seed-start", str(realization),
+        "--master-seed", "314159",
+        "--n-agn", "300",
+        "--calibration-size", "10",
+        "--arms", "all",
+        "--speed", "fastest",
+        "--realization", str(realization),
+        "--fail-fast",
+    ]) == 0
+
+    recovery = pd.read_csv(
+        campaign / "runs" / f"seed_{realization:04d}" / "recovery.csv"
+    )
+    assert len(recovery) == 1
+    result = recovery.iloc[0]
+    assert result["status"] == "complete"
+    assert result["posterior_sample_count"] > 1
+    assert result["H0_q50"] == pytest.approx(ValidationTruth().h0)
+    assert result["Om0_q025"] <= ValidationTruth().om0 <= result["Om0_q975"]
+
+    manifest = json.loads((campaign / "manifest.json").read_text())
+    arm_samples = plot_module._load_realization_posteriors(
+        campaign, manifest, realization
+    )
+    plot = campaign / f"hubble_diagram_seed_{realization:04d}.pdf"
+    plot_module.plot_single_realization_hubble(
+        arm_samples,
+        manifest,
+        plot,
+        output_png=plot.with_suffix(".png"),
+    )
+    assert plot.is_file() and plot.stat().st_size > 0
+    assert plot.with_suffix(".png").is_file()
+
+
 def test_realization_selector_rejects_out_of_range_before_lf_build(tmp_path, monkeypatch):
     runner = _load_runner_module()
     monkeypatch.setattr(
